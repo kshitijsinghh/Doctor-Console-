@@ -233,6 +233,74 @@ check('...and no Cancel link', !/Cancel link/.test(container.textContent));
 check('...while View PDF stays available', /View PDF/.test(container.textContent));
 unmount();
 
+/* ══ typing a detail the visit does not have ════════════════════════════
+   The sheet asks for any placeholder the visit cannot fill. That list used
+   to be derived from the values INCLUDING what had been typed, so the first
+   keystroke filled the placeholder, the placeholder stopped being missing,
+   and the input being typed into was unmounted. One character went in and
+   the field disappeared.
+
+   Typing goes through the native value setter because React tracks the
+   previous value on the DOM node and ignores an assignment it did not see. */
+const SendConsentSheet = (await import('../src/consents/SendConsentSheet.jsx')).default;
+const nativeValue = Object.getOwnPropertyDescriptor(dom.window.HTMLInputElement.prototype, 'value').set;
+function typeInto(el, text) {
+  for (const ch of text) {
+    act(() => {
+      nativeValue.call(el, el.value + ch);
+      el.dispatchEvent(new dom.window.Event('input', { bubbles: true }));
+    });
+  }
+}
+
+container = dom.window.document.createElement('div');
+dom.window.document.body.appendChild(container);
+root = createRoot(container);
+act(() => {
+  root.render(h(ConsentsContext.Provider, {
+    value: {
+      templates: [TPL2], templatesById: { t_la: TPL2 }, consents: [], loaded: true,
+      enabled: true, reloadConsents: async () => {}, applyConsent: () => {},
+    },
+  }, h(SendConsentSheet, {
+    preselect: 't_la',
+    visit: 'P1_1',
+    patient: { patientId: 'P1', name: 'Ananya Rao', mobile: '+919876543210' },
+    // No treatment recorded, so {{procedure}} is exactly the case that broke.
+    treatments: [], doctorName: 'Dr. S', clinicName: 'Test Dental',
+    onClose: () => {}, onSent: () => {},
+  })));
+});
+
+const field = () => container.querySelector('input[aria-label="procedure"]');
+check('the sheet asks for the detail the visit lacks', !!field());
+check('...and Send is held until it is given', !!container.querySelector('button[disabled]'));
+
+const before = field();
+typeInto(before, 'R');
+// The regression, in one assertion: this used to be null.
+check('the field SURVIVES the first keystroke', !!field());
+check('...and is the same input, not a replacement', field() === before);
+check('...holding the character typed', field() && field().value === 'R', field() && field().value);
+
+typeInto(field(), 'oot canal');
+check('the rest of the word goes in', field().value === 'Root canal', field().value);
+check('...and the preview shows it', /Root canal/.test(container.textContent));
+check('...and Send is now offered', !container.querySelector('button[disabled]'));
+
+// Clearing it has to bring the warning back, or a blank detail could reach a
+// consent form.
+act(() => {
+  nativeValue.call(field(), '');
+  field().dispatchEvent(new dom.window.Event('input', { bubbles: true }));
+});
+check('emptying the field asks for it again', /doesn’t have yet/.test(container.textContent));
+check('...and holds Send back', !!container.querySelector('button[disabled]'));
+check('...without removing the field', !!field());
+
+act(() => { root.unmount(); });
+container.remove();
+
 /* ══ the request the API actually receives ══════════════════════════════
    The whole suite passed while sendConsent silently dropped `mobile`, and
    the API answered "The patient has no WhatsApp number on file." for a

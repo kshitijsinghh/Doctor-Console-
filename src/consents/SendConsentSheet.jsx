@@ -49,17 +49,26 @@ export default function SendConsentSheet({
     return t.join(' and ');
   }, [treatments]);
 
-  const vals = useMemo(() => ({
-    ...placeholderVals({
-      patient: patient || {},
-      procedure,
-      doctor: doctorName,
-      clinic: clinicName,
-      date: todayLabel(),
-    }),
-    ...extra,
-  }), [patient, procedure, doctorName, clinicName, extra]);
+  // What the visit itself can fill in. Deliberately separate from `extra`:
+  // see `asked` below.
+  const baseVals = useMemo(() => placeholderVals({
+    patient: patient || {},
+    procedure,
+    doctor: doctorName,
+    clinic: clinicName,
+    date: todayLabel(),
+  }), [patient, procedure, doctorName, clinicName]);
 
+  const vals = useMemo(() => ({ ...baseVals, ...extra }), [baseVals, extra]);
+
+  // Which details to ASK for, from the visit alone — never from what has been
+  // typed. Deriving this from `vals` meant the first keystroke filled the
+  // placeholder, the placeholder stopped being missing, and the input it was
+  // being typed into unmounted. One character went in and the field vanished.
+  const asked = useMemo(() => (template ? missingPlaceholders(template, baseVals) : []), [template, baseVals]);
+
+  // Which are still blank once what has been typed is counted. This one does
+  // depend on `vals` — it is what the Send button waits for.
   const missing = useMemo(() => (template ? missingPlaceholders(template, vals) : []), [template, vals]);
   const preview = useMemo(() => (template ? renderTemplate(template, vals) : null), [template, vals]);
 
@@ -220,12 +229,17 @@ export default function SendConsentSheet({
               )}
             </div>
 
-            {missing.length > 0 && (
+            {asked.length > 0 && (
               <div style={{ marginTop: 10 }}>
-                <span style={{ display: 'block', fontSize: 12, fontWeight: 700, color: '#b3261e' }}>
-                  This form needs {missing.length === 1 ? 'a detail' : 'details'} the visit doesn’t have yet
+                <span style={{
+                  display: 'block', fontSize: 12, fontWeight: 700,
+                  color: missing.length ? '#b3261e' : '#33534f',
+                }}>
+                  {missing.length
+                    ? `This form needs ${asked.length === 1 ? 'a detail' : 'details'} the visit doesn’t have yet`
+                    : `Added for this consent`}
                 </span>
-                {missing.map((k) => (
+                {asked.map((k) => (
                   <input
                     key={k}
                     value={extra[k] || ''}
@@ -234,7 +248,8 @@ export default function SendConsentSheet({
                     aria-label={k.replace(/_/g, ' ')}
                     style={{
                       display: 'block', width: '100%', marginTop: 6, padding: '8px 10px',
-                      borderRadius: 9, border: '1px solid #e6c9c5', fontSize: 13,
+                      borderRadius: 9, fontSize: 13,
+                      border: '1px solid ' + (String(extra[k] || '').trim() ? '#d6e7e3' : '#e6c9c5'),
                     }}
                   />
                 ))}
