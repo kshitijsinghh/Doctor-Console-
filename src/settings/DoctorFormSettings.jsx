@@ -10,12 +10,15 @@ import {
 import FieldsTab from './FieldsTab';
 import DropdownsTab from './DropdownsTab';
 import MedicinesTab from './MedicinesTab';
+import ConsentsTab from './ConsentsTab';
+import { listTemplates, saveTemplate, deleteTemplate } from '../consents/consentsApi';
 import { Toast, INK, TEAL, MUTED, LINE } from './ui';
 
 const TABS = [
   { k: 'fields', label: 'Form fields' },
   { k: 'drop', label: 'Dropdown values' },
   { k: 'meds', label: 'My medicines' },
+  { k: 'consents', label: 'Consents' },
 ];
 
 function StatusPill({ state }) {
@@ -38,9 +41,25 @@ function StatusPill({ state }) {
   );
 }
 
+// The Consents tab does not autosave, so the pill that says "Saved" would be
+// a lie there. It says what is true instead.
+function ConsentsSaveNote() {
+  return (
+    <span style={{
+      display: 'inline-flex', alignItems: 'center', gap: 7, padding: '6px 12px',
+      borderRadius: 100, background: '#fff', border: '1px solid ' + LINE,
+      fontSize: 12.5, fontWeight: 700, color: MUTED,
+    }}>
+      Consent forms save when you publish
+    </span>
+  );
+}
+
 export default function DoctorFormSettings({ onBack }) {
   const [config, setConfig] = useState(defaultConfig);
   const [medicines, setMedicines] = useState([]);
+  const [templates, setTemplates] = useState([]);
+  const [consentsDirty, setConsentsDirty] = useState(false);
   const [tab, setTab] = useState('fields');
   const [saveState, setSaveState] = useState('idle');
   const [toast, setToast] = useState('');
@@ -82,6 +101,44 @@ export default function DoctorFormSettings({ onBack }) {
     return () => { alive = false; };
   }, []);
 
+  // Consent templates load separately and are allowed to fail quietly. A
+  // clinic that has never set consent up gets an empty list, which is the
+  // same thing the API returns, so there is nothing to distinguish and
+  // nothing to apologise for. The other three tabs must not be held up by it.
+  useEffect(() => {
+    let alive = true;
+    listTemplates()
+      .then((rows) => { if (alive) setTemplates(Array.isArray(rows) ? rows : []); })
+      .catch(() => { if (alive) setTemplates([]); });
+    return () => { alive = false; };
+  }, []);
+
+  // Nothing on the Consents tab autosaves, so a half-written legal document
+  // can be lost by closing the tab. This is the only warning there is.
+  useEffect(() => {
+    if (!consentsDirty) return undefined;
+    const warn = (e) => { e.preventDefault(); e.returnValue = ''; };
+    window.addEventListener('beforeunload', warn);
+    return () => window.removeEventListener('beforeunload', warn);
+  }, [consentsDirty]);
+
+  async function saveConsentTemplate(wire) {
+    const row = await saveTemplate(wire);
+    const saved = row || wire;
+    setTemplates((list) => {
+      const has = list.some((t) => t.templateId === saved.templateId);
+      return has
+        ? list.map((t) => (t.templateId === saved.templateId ? saved : t))
+        : list.concat(saved);
+    });
+    return saved;
+  }
+
+  async function removeConsentTemplate(id) {
+    await deleteTemplate(id);
+    setTemplates((list) => list.filter((t) => t.templateId !== id));
+  }
+
   useEffect(() => {
     const saver = createAutosave({
       send: saveDoctorFormSettings,
@@ -115,7 +172,8 @@ export default function DoctorFormSettings({ onBack }) {
     fields: FIELD_DEFS.filter((f) => fieldOn(config, f.k)).length + '/' + FIELD_DEFS.length,
     drop: String(DROPDOWN_DEFS.length),
     meds: String(medicines.length),
-  }), [config, medicines.length]);
+    consents: String(templates.length),
+  }), [config, medicines.length, templates.length]);
 
   const tabBtn = (on) => ({
     padding: '11px 16px', border: 0, background: 'transparent', fontWeight: 700,
@@ -138,7 +196,9 @@ export default function DoctorFormSettings({ onBack }) {
           <h1 style={{ fontFamily: "'Bricolage Grotesque'", fontWeight: 700, fontSize: 24, color: INK }}>
             Doctor&rsquo;s form settings
           </h1>
-          {!loading && !loadError && <StatusPill state={saveState} />}
+          {!loading && !loadError && (tab === 'consents'
+            ? <ConsentsSaveNote />
+            : <StatusPill state={saveState} />)}
         </div>
         <p style={{ fontSize: 14, color: MUTED, marginTop: 2, textWrap: 'pretty' }}>
           Choose what appears in the doctor&rsquo;s form, edit dropdown lists, and keep a list of
@@ -178,6 +238,15 @@ export default function DoctorFormSettings({ onBack }) {
           )}
           {tab === 'drop' && (
             <DropdownsTab config={config} onChange={change} onToast={say} />
+          )}
+          {tab === 'consents' && (
+            <ConsentsTab
+              templates={templates}
+              onSave={saveConsentTemplate}
+              onDelete={removeConsentTemplate}
+              onToast={say}
+              onDirty={setConsentsDirty}
+            />
           )}
           {tab === 'meds' && (
             <MedicinesTab

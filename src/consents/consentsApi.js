@@ -13,6 +13,16 @@ export function listTemplates() {
     { op: 'listConsentTemplates' }).then((j) => j.templates || []);
 }
 
+// Creating and updating are the same call.
+//
+// The id is generated in the browser (see settings/consentEditor.js) so a new
+// template is a PUT to a path that does not exist yet, which the server treats
+// as a create. The alternative — a POST route — needs a new API Gateway route
+// and a new Lambda invoke permission to do what this one already does.
+//
+// `active` is always present in `template`, never omitted: the server reads a
+// missing `active` as TRUE, so leaving it out would publish a half-written
+// form the moment it was created.
 export function saveTemplate(template) {
   const id = template.templateId || '';
   return waFetch('/consents/templates/' + enc(id), {
