@@ -1,94 +1,11 @@
 import { useEffect, useState, useCallback, useRef } from 'react';
 import { fetchList, fetchPatientSnapshot, portalCheckin, savePatientProblem, getDocumentUrl, fetchOrg, generatePrescriptionPdf, generateReceiptPdf } from './api';
-import { signInWithFirebaseToken, signInWithGooglePatientToken, requestPortalOtp, signInWithPortalOtp, hasLiveToken, clearSession as clearPortalSession } from './auth';
+import { signInWithFirebaseToken, requestPortalOtp, signInWithPortalOtp, hasLiveToken, clearSession as clearPortalSession } from './auth';
+import { downloadAsPdf, printAsPdf, downloadElementAsPdf, previewSrc } from './docDownload';
 import { getFirebaseAuth, RecaptchaVerifier, signInWithPhoneNumber, signOut as firebaseSignOut } from './firebase';
 import { anyHealthDetails, carryForwardHealth, healthRows, NO_ALLERGY_TEXT, NO_DENTAL_TEXT } from './health';
 
 /* ─── helpers ─── */
-async function renderUrlToPdf(url) {
-  const [{ default: html2canvas }, { jsPDF }] = await Promise.all([
-    import('html2canvas'),
-    import('jspdf'),
-  ]);
-  const res = await fetch(url);
-  const htmlText = await res.text();
-  const wrapper = document.createElement('div');
-  wrapper.style.cssText = 'position:fixed;left:-10000px;top:0;width:800px;background:#fff;z-index:-1;';
-  const bodyMatch = htmlText.match(/<body[^>]*>([\s\S]*)<\/body>/i);
-  const styleMatch = htmlText.match(/<style>([\s\S]*?)<\/style>/g);
-  let inner = bodyMatch ? bodyMatch[1] : htmlText;
-  inner = inner.replace(/<script[\s\S]*?<\/script>/gi, '');
-  inner = inner.replace(/<div id="print-btn"[\s\S]*?<\/div>/i, '');
-  if (styleMatch) wrapper.innerHTML = styleMatch.join('') + inner;
-  else wrapper.innerHTML = inner;
-  document.body.appendChild(wrapper);
-  await new Promise(r => setTimeout(r, 300));
-  const canvas = await html2canvas(wrapper, { scale: 2, useCORS: true, logging: false });
-  document.body.removeChild(wrapper);
-  const pdf = new jsPDF('p', 'mm', 'a4');
-  const pageW = pdf.internal.pageSize.getWidth();
-  const pageH = pdf.internal.pageSize.getHeight();
-  const imgW = pageW - 10;
-  const imgH = (canvas.height * imgW) / canvas.width;
-  let y = 0;
-  while (y < imgH) {
-    if (y > 0) pdf.addPage();
-    pdf.addImage(canvas.toDataURL('image/jpeg', 0.95), 'JPEG', 5, -y + 5, imgW, imgH);
-    y += pageH - 10;
-  }
-  return pdf;
-}
-
-async function downloadAsPdf(url, filename) {
-  try {
-    const pdf = await renderUrlToPdf(url);
-    pdf.save(filename);
-  } catch (e) {
-    // Never fail silently — a dead-looking button is worse than a fallback.
-    console.error('PDF download failed:', e);
-    window.open(url, '_blank');
-    alert('Could not build the PDF automatically, so the document was opened in a new tab.\nUse your browser\u2019s Print \u2192 "Save as PDF" from there.');
-  }
-}
-
-// Print via a real PDF (MFP printers reliably print PDFs, not browser HTML jobs).
-async function printAsPdf(url) {
-  const win = window.open('', '_blank');
-  try {
-    const pdf = await renderUrlToPdf(url);
-    pdf.autoPrint();
-    const blobUrl = pdf.output('bloburl');
-    if (win) win.location.href = blobUrl;
-    else window.open(blobUrl, '_blank');
-  } catch (e) {
-    if (win) { try { win.close(); } catch (_) {} }
-    window.open(url + '#print', '_blank');
-  }
-}
-
-// Capture an already-rendered on-screen element to a PDF (inline HTML rx/receipt).
-async function downloadElementAsPdf(elementId, filename) {
-  const el = document.getElementById(elementId);
-  if (!el) { window.print(); return; }
-  const [{ default: html2canvas }, { jsPDF }] = await Promise.all([
-    import('html2canvas'),
-    import('jspdf'),
-  ]);
-  const canvas = await html2canvas(el, { scale: 2, useCORS: true, logging: false, backgroundColor: '#ffffff' });
-  const pdf = new jsPDF('p', 'mm', 'a4');
-  const pageW = pdf.internal.pageSize.getWidth();
-  const pageH = pdf.internal.pageSize.getHeight();
-  const imgW = pageW - 10;
-  const imgH = (canvas.height * imgW) / canvas.width;
-  let y = 0;
-  while (y < imgH) {
-    if (y > 0) pdf.addPage();
-    pdf.addImage(canvas.toDataURL('image/jpeg', 0.95), 'JPEG', 5, -y + 5, imgW, imgH);
-    y += pageH - 10;
-  }
-  pdf.save(filename);
-}
-
 function localToday() {
   const d = new Date();
   return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
@@ -366,9 +283,6 @@ const PeopleAddIcon = () => (
   <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round"><path d="M16 19v-1.5a3.5 3.5 0 0 0-3.5-3.5h-5A3.5 3.5 0 0 0 4 17.5V19"/><circle cx="10" cy="8" r="3.2"/><path d="M18 11h4M20 9v4"/></svg>
 );
 
-const GoogleLogo = () => (
-  <svg width="19" height="19" viewBox="0 0 48 48" aria-hidden="true"><path fill="#4285F4" d="M45.12 24.5c0-1.56-.14-3.06-.4-4.5H24v8.51h11.84c-.51 2.75-2.06 5.08-4.39 6.64v5.52h7.11c4.16-3.83 6.56-9.47 6.56-16.17z"/><path fill="#34A853" d="M24 46c5.94 0 10.92-1.97 14.56-5.33l-7.11-5.52c-1.97 1.32-4.49 2.1-7.45 2.1-5.73 0-10.58-3.87-12.31-9.07H4.34v5.7C7.96 41.07 15.4 46 24 46z"/><path fill="#FBBC05" d="M11.69 28.18c-.44-1.32-.69-2.73-.69-4.18s.25-2.86.69-4.18v-5.7H4.34C2.85 17.09 2 20.45 2 24s.85 6.91 2.34 9.88l7.35-5.7z"/><path fill="#EA4335" d="M24 10.75c3.23 0 6.13 1.11 8.41 3.29l6.31-6.31C34.91 4.18 29.93 2 24 2 15.4 2 7.96 6.93 4.34 14.12l7.35 5.7c1.73-5.2 6.58-9.07 12.31-9.07z"/></svg>
-);
 const PhoneIcon = () => (
   <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round"><rect x="5" y="1" width="14" height="22" rx="3"/><path d="M12 18h.01"/></svg>
 );
@@ -493,6 +407,9 @@ export default function PortalApp() {
   /* ── DOCX template doc viewing ── */
   const [docxLoading, setDocxLoading] = useState(false);
   const [docxContent, setDocxContent] = useState(null);
+  // Fetching the file and handing it to the browser takes a moment, and the
+  // button gave no sign it had been pressed — so it was pressed again.
+  const [downloading, setDownloading] = useState(false);
 
   const hasDocxRxTemplate = !!(org?.rxTemplateKey?.endsWith('.docx'));
   const hasDocxReceiptTemplate = !!(org?.receiptTemplateKey?.endsWith('.docx'));
@@ -589,24 +506,11 @@ export default function PortalApp() {
   }
 
   /* ─── Google SSO auth ─── */
-  function getClientId() {
-    return import.meta.env.VITE_GOOGLE_CLIENT_ID || '';
-  }
 
-  function handleGoogleSignIn() {
-    const clientId = getClientId();
-    if (!clientId) { setAuthError('Google Client ID not configured.'); return; }
-    const redirectUri = window.location.origin + window.location.pathname;
-    const authUrl = 'https://accounts.google.com/o/oauth2/v2/auth?' +
-      new URLSearchParams({
-        client_id: clientId,
-        redirect_uri: redirectUri,
-        response_type: 'token',
-        scope: 'email profile',
-        prompt: 'select_account',
-      }).toString();
-    window.location.href = authUrl;
-  }
+  // Google sign-in was removed from the portal; patients sign in with the
+  // code sent to their mobile. The redirect handler below is kept so anyone
+  // part-way through the old flow still lands on a working page.
+
 
   async function onGoogleAuthComplete(userEmail) {
     try { localStorage.setItem(SESSION_KEY, JSON.stringify({ email: userEmail })); } catch { /* */ }
@@ -1143,11 +1047,10 @@ export default function PortalApp() {
     try {
       const vd = buildVisitData(me, v, myPatientId);
       const res = await generatePrescriptionPdf(vd);
-      if (res.format === 'html' && res.url) {
-        setDocxContent({ format: 'html', url: res.url });
-      } else if (res.url) {
-        setDocxContent({ format: 'docx', url: res.url });
-      }
+      // The server answers 'pdf' or 'html'. Labelling everything that is not
+      // html as 'docx' is what hid the preview and turned Download into a
+      // link to a raw S3 URL.
+      if (res.url) setDocxContent({ format: res.format || 'pdf', url: res.url });
     } catch { /* fall through, viewDoc stays open with standard view */ }
     setDocxLoading(false);
   }
@@ -1161,11 +1064,10 @@ export default function PortalApp() {
     try {
       const vd = buildVisitData(me, v, myPatientId);
       const res = await generateReceiptPdf(vd);
-      if (res.format === 'html' && res.url) {
-        setDocxContent({ format: 'html', url: res.url });
-      } else if (res.url) {
-        setDocxContent({ format: 'docx', url: res.url });
-      }
+      // The server answers 'pdf' or 'html'. Labelling everything that is not
+      // html as 'docx' is what hid the preview and turned Download into a
+      // link to a raw S3 URL.
+      if (res.url) setDocxContent({ format: res.format || 'pdf', url: res.url });
     } catch { /* fall through */ }
     setDocxLoading(false);
   }
@@ -1442,22 +1344,6 @@ export default function PortalApp() {
                       </button>
                     </div>
 
-                    <div style={{ display: 'flex', alignItems: 'center', gap: 14, margin: '20px 0' }}>
-                      <div style={{ flex: 1, height: 1, background: '#dbe6e4' }} />
-                      <span style={{ fontSize: 12, fontWeight: 700, color: '#98b0ab', letterSpacing: '.08em' }}>OR</span>
-                      <div style={{ flex: 1, height: 1, background: '#dbe6e4' }} />
-                    </div>
-
-                    <button onClick={handleGoogleSignIn} style={{
-                      width: '100%', padding: 14, borderRadius: 12,
-                      border: '1px solid #dbe6e4', background: '#fff', color: '#33534f',
-                      fontWeight: 700, fontSize: '15.5px', cursor: 'pointer',
-                      display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 11,
-                      boxShadow: '0 2px 6px rgba(14,59,57,.07)',
-                    }}>
-                      <GoogleLogo />
-                      Continue with Google
-                    </button>
                   </div>
                 ) : (
                   <div style={{ marginTop: 20 }}>
@@ -1503,7 +1389,7 @@ export default function PortalApp() {
                 )}
 
                 {authError && <p style={{ color: '#c0392b', fontSize: 13, fontWeight: 600, marginTop: 14 }}>{authError}</p>}
-                <p style={{ color: '#98b0ab', fontSize: 12, marginTop: 14 }}>We only use this to identify your records.</p>
+                <p style={{ color: '#98b0ab', fontSize: 12, marginTop: 14 }}>We only use your number to find your records.</p>
               </div>
             </div>
           )}
@@ -2192,10 +2078,20 @@ export default function PortalApp() {
                   <span style={{ fontFamily: "'Bricolage Grotesque'", fontWeight: 700, fontSize: 16 }}>{title}</span>
                   <div style={{ display: 'flex', gap: 8 }}>
                     {useDocxView && docxContent?.url && (
-                      <button onClick={() => printAsPdf(docxContent.url)} style={{ padding: '8px 14px', borderRadius: 9, border: '1px solid rgba(255,255,255,.3)', background: 'transparent', color: '#fff', fontWeight: 700, fontSize: 13, cursor: 'pointer' }}>Print</button>
+                      <button onClick={() => printAsPdf(docxContent.url, docxContent.format)} style={{ padding: '8px 14px', borderRadius: 9, border: '1px solid rgba(255,255,255,.3)', background: 'transparent', color: '#fff', fontWeight: 700, fontSize: 13, cursor: 'pointer' }}>Print</button>
                     )}
                     {useDocxView && docxContent?.url && (
-                      <button onClick={() => downloadAsPdf(docxContent.url, `${isRx ? 'Prescription' : 'Receipt'}_${viewDoc.visitId || 'doc'}.pdf`)} style={{ padding: '8px 14px', borderRadius: 9, border: 0, background: '#12a094', color: '#fff', fontWeight: 700, fontSize: 13, cursor: 'pointer' }}>Download</button>
+                      <button
+                        onClick={async () => {
+                          if (downloading) return;
+                          setDownloading(true);
+                          try {
+                            await downloadAsPdf(docxContent.url, `${isRx ? 'Prescription' : 'Receipt'}_${viewDoc.visitId || 'doc'}.pdf`, docxContent.format);
+                          } finally { setDownloading(false); }
+                        }}
+                        disabled={downloading}
+                        style={{ padding: '8px 14px', borderRadius: 9, border: 0, background: downloading ? '#6aa9a2' : '#12a094', color: '#fff', fontWeight: 700, fontSize: 13, cursor: downloading ? 'default' : 'pointer', minWidth: 96 }}
+                      >{downloading ? 'Saving…' : 'Download'}</button>
                     )}
                     {!useDocxView && <button onClick={() => { try { window.print(); } catch {} }} style={{ padding: '8px 14px', borderRadius: 9, border: '1px solid rgba(255,255,255,.3)', background: 'transparent', color: '#fff', fontWeight: 700, fontSize: 13, cursor: 'pointer' }}>Print</button>}
                     {!useDocxView && <button onClick={() => downloadElementAsPdf('portal-print-body', `${isRx ? 'Prescription' : 'Receipt'}_${viewDoc.visitId || 'doc'}.pdf`)} style={{ padding: '8px 14px', borderRadius: 9, border: 0, background: '#12a094', color: '#fff', fontWeight: 700, fontSize: 13, cursor: 'pointer' }}>Download</button>}
@@ -2212,14 +2108,12 @@ export default function PortalApp() {
                         <span style={{ fontSize: 14, color: '#5c7a76', fontWeight: 600 }}>Generating {isRx ? 'prescription' : 'receipt'}...</span>
                       </div>
                     )}
-                    {!docxLoading && docxContent?.format === 'html' && docxContent.url && (
-                      <iframe src={docxContent.url} title={title} style={{ width: '100%', minHeight: 500, border: 0 }} />
-                    )}
-                    {!docxLoading && docxContent?.format === 'docx' && docxContent.url && (
-                      <div style={{ padding: '40px 20px', textAlign: 'center' }}>
-                        <p style={{ fontSize: 15, color: '#33534f', marginBottom: 16 }}>Your {isRx ? 'prescription' : 'receipt'} is ready.</p>
-                        <a href={docxContent.url} target="_blank" rel="noopener noreferrer" style={{ padding: '12px 24px', borderRadius: 11, border: 0, background: '#0e756c', color: '#fff', fontWeight: 700, fontSize: 15, cursor: 'pointer', textDecoration: 'none' }}>Download DOCX</a>
-                      </div>
+                    {!docxLoading && docxContent?.url && (
+                      <iframe
+                        src={previewSrc(docxContent.url, docxContent.format)}
+                        title={title}
+                        style={{ width: '100%', minHeight: 500, border: 0 }}
+                      />
                     )}
                     {!docxLoading && !docxContent && (
                       <div style={{ padding: '40px 20px', textAlign: 'center' }}>
