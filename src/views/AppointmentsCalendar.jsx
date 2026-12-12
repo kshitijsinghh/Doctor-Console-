@@ -48,7 +48,7 @@ function Segmented({ options, value, onChange, small }) {
   );
 }
 
-export default function AppointmentsCalendar({ onOpenVisit, patients }) {
+export default function AppointmentsCalendar({ onOpenVisit, patients, onPatientCreated }) {
   const wa = useWa();
   const [isMobile, setIsMobile] = useState(typeof window !== 'undefined' ? window.innerWidth < 760 : false);
   const [range, setRange] = useState('week');     // 'day' | 'week'
@@ -165,14 +165,33 @@ export default function AppointmentsCalendar({ onOpenVisit, patients }) {
       // patientId, and a half-made booking with no patient record behind it is
       // worse than one that failed outright.
       if (d.who === 'new') {
-        const res = await createPatient({
-          name: d.name.trim(), mobile: d.mobile.replace(/\D/g, ''),
-          age: d.age, gender: d.gender, address: d.address.trim(),
-        });
-        patient = {
-          patientId: res.patientId, name: d.name.trim(),
-          mobile: d.mobile.replace(/\D/g, ''), whatsappOff: false,
-        };
+        const mobile = d.mobile.replace(/\D/g, '');
+        const name = d.name.trim();
+        let res;
+        try {
+          res = await createPatient({
+            name, mobile, age: d.age, gender: d.gender, address: d.address.trim(),
+          });
+        } catch (err) {
+          // Already on the Sheet, but missing from the console's snapshot —
+          // which is how this panel used to reach a dead end: its own search
+          // could not offer the patient, and creating them again was refused.
+          // The server returns the existing id for exactly this, so carry on
+          // with that patient rather than stopping the receptionist.
+          if (!err || !err.duplicate || !err.patientId) throw err;
+          res = { patientId: err.patientId };
+        }
+        patient = { patientId: res.patientId, name, mobile, whatsappOff: false };
+
+        // Into the console's copy of the clinic, so the next search finds
+        // them. Before the booking is attempted: the patient record exists
+        // from this point whether or not the appointment saves.
+        if (onPatientCreated) {
+          onPatientCreated({
+            patientId: res.patientId, name, mobile,
+            age: d.age, gender: d.gender, address: d.address.trim(),
+          });
+        }
       }
 
       const booked = await bookAppointment({

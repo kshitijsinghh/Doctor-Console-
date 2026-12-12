@@ -170,6 +170,12 @@ async function handle(res) {
     e.httpStatus = res.status;
     e.authError = json.authError || '';
     e.serverError = json.error || '';
+    // createPatient answers a duplicate with the id of the patient already on
+    // that number, so the caller can carry on with them instead of making the
+    // receptionist start again. Dropping these two fields here is what turned
+    // a recoverable answer into a dead end in the booking panel.
+    e.duplicate = !!json.duplicate;
+    e.patientId = json.patientId || '';
     e.responseBody = text;
     throw e;
   }

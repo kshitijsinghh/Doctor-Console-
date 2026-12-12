@@ -12,6 +12,7 @@ import Messages from './views/Messages';
 import Patients from './views/Patients';
 import PatientDetail from './views/PatientDetail';
 import { fetchList, saveIntake, saveClinical, uploadQr, getCachedList, fetchOrg, getRxTemplateUrl, generatePrescriptionPdf, updatePatient, logEvent } from './api';
+import { addPatient } from './patientStore';
 import { WaProvider, useWa } from './whatsapp/WaContext';
 import { upsertAppointment, cancelAppointment } from './whatsapp/waApi';
 import { useIsPhone } from './whatsapp/ui';
@@ -19,14 +20,16 @@ import { useIsPhone } from './whatsapp/ui';
 // The old Appointments list and the new calendar are two components, not one
 // component with a flag inside it. A clinic that is not part of the WhatsApp
 // rollout renders exactly the code it rendered yesterday.
-function AppointmentsSwitch({ legacy, onOpenVisit, patients }) {
+function AppointmentsSwitch({ legacy, onOpenVisit, patients, onPatientCreated }) {
   const wa = useWa();
   if (!wa.ready) return null;
   // The console already holds every patient — the clinic snapshot is loaded on
   // sign-in — so the booking panel searches locally and instantly rather than
-  // asking the server on every keystroke.
+  // asking the server on every keystroke. A patient created from the panel
+  // has to be added to that snapshot as it is made, or the panel cannot find
+  // the patient it just created.
   return wa.enabled
-    ? <AppointmentsCalendar onOpenVisit={onOpenVisit} patients={patients} />
+    ? <AppointmentsCalendar onOpenVisit={onOpenVisit} patients={patients} onPatientCreated={onPatientCreated} />
     : <Appointments {...legacy} />;
 }
 
@@ -199,6 +202,13 @@ export default function App({ user, onLogout }) {
 
   function applySnapshot(res) {
     setDbState({ patients: res.patients, order: res.order, seq: res.seq, upiQr: res.upiQr, labNames: res.labNames || [] });
+  }
+
+  // A patient created from the booking panel is in the Sheet straight away,
+  // but the console's snapshot is only fetched at sign-in. Merging them here
+  // keeps the panel's own search able to find them.
+  function addPatientLocally(patient) {
+    setDbState((prev) => addPatient(prev, patient));
   }
 
   function applyClinicalLocally(patientId, visitId, savedForm, serverRes) {
@@ -907,6 +917,7 @@ export default function App({ user, onLogout }) {
           <AppointmentsSwitch
             onOpenVisit={(pid, visitId) => openVisit(pid, visitId, true)}
             patients={(db.order || []).map((id) => db.patients[id]).filter(Boolean)}
+            onPatientCreated={addPatientLocally}
             legacy={{
               appts, hasAppts: appts.length > 0, noAppts: appts.length === 0,
               apptDate, onSetApptDate: setApptDate,
