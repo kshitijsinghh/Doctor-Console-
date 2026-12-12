@@ -655,10 +655,21 @@ function linesFor(cf) {
   return [{ label: fallback, amount: num(cf.amountPaid) }];
 }
 
-function buildReceipt(cf, meta) {
+// `balance` is the figure shown on the billing panel above this receipt:
+// treatment cost PLUS anything still owed from earlier visits, minus what was
+// paid. It has to be passed in, because the carried-over amount comes from the
+// patient's other visits and is not on this form.
+//
+// Recomputing it here as treatmentCost − amountPaid left that carry-over out.
+// A visit that only clears an old due has a treatment cost of 0, so the
+// receipt printed the payment back as a negative balance — "Balance Due:
+// Rs. -1401" under a screen that correctly said ₹0.
+function buildReceipt(cf, meta, balance) {
   const lines = linesFor(cf) || [];
   const total = lines.reduce((s, l) => s + l.amount, 0);
-  const bal = num(cf.balanceDue !== undefined && cf.balanceDue !== '' ? cf.balanceDue : (num(cf.treatmentCost) - num(cf.amountPaid)));
+  const bal = Number.isFinite(balance)
+    ? balance
+    : num(cf.balanceDue !== undefined && cf.balanceDue !== '' ? cf.balanceDue : (num(cf.treatmentCost) - num(cf.amountPaid)));
   const clinicId = getClinicId();
   const receiptNo = clinicId ? (clinicId + '_' + (meta.visitId || '')) : ('R-' + (meta.visitId || ''));
   const paySplits = (cf.paySplits || []).filter(sp => splitLabel(sp) && num(sp.amount) > 0)
@@ -2065,7 +2076,7 @@ export default function Clinical({
 
       {/* ── Modals ── */}
       {rxOpen && <PrescriptionSheet rx={buildRx(cform, meta)} onClose={() => setRxOpen(false)} clinicName={clinicName || ''} clinicAddress={clinicAddress || ''} doctorName={doctorName} doctorQualification={doctorQualification} rxTemplateUrl={rxTemplateUrl} hasDocxTemplate={hasDocxTemplate} />}
-      {rcOpen && <ReceiptSheet receipt={buildReceipt(cform, meta)} onClose={() => setRcOpen(false)} clinicName={clinicName || ''} clinicAddress={clinicAddress || ''} doctorName={doctorName} hasReceiptTemplate={hasReceiptTemplate} onPaymentSaved={onPaymentSaved} />}
+      {rcOpen && <ReceiptSheet receipt={buildReceipt(cform, meta, computedBalance)} onClose={() => setRcOpen(false)} clinicName={clinicName || ''} clinicAddress={clinicAddress || ''} doctorName={doctorName} hasReceiptTemplate={hasReceiptTemplate} onPaymentSaved={onPaymentSaved} />}
       {viewDoc && viewDoc.kind === 'rx' && <PrescriptionSheet rx={viewDoc.data} onClose={() => setViewDoc(null)} clinicName={clinicName || ''} clinicAddress={clinicAddress || ''} doctorName={doctorName} doctorQualification={doctorQualification} rxTemplateUrl={rxTemplateUrl} hasDocxTemplate={hasDocxTemplate} />}
       {viewDoc && viewDoc.kind === 'receipt' && <ReceiptSheet receipt={viewDoc.data} onClose={() => setViewDoc(null)} clinicName={clinicName || ''} clinicAddress={clinicAddress || ''} doctorName={doctorName} hasReceiptTemplate={hasReceiptTemplate} />}
 

@@ -125,5 +125,31 @@ check('an ordinary error is not flagged as a duplicate',
   plain && plain.duplicate === false, plain && plain.duplicate);
 check('...and carries no patient id', plain && !plain.patientId, plain && plain.patientId);
 
+/* ══ the cached snapshot must not outlive the session ═══════════════════
+   Separate from the bug above, and reported right after it: a patient
+   deleted from the Sheet by hand kept coming back after a logout and login,
+   because the clinic snapshot sat in localStorage and nothing ever removed
+   it. It also holds every patient's name, number and address, which should
+   not survive a sign-out on a shared reception machine. */
+const { LIST_CACHE_KEY } = await import('../src/storageKeys.js');
+check('the cache key is the one api.js has always used',
+  LIST_CACHE_KEY === 'patientpad_list_cache', LIST_CACHE_KEY);
+
+const auth = await import('../src/auth.js');
+
+localStorage.setItem(LIST_CACHE_KEY, JSON.stringify({ patients: { P0002: { name: 'Kshitij M' } } }));
+localStorage.setItem('pp_session', JSON.stringify({ accessToken: 'x', refreshToken: 'y', expiresAt: 1, user: {} }));
+check('the snapshot is cached before signing out', !!localStorage.getItem(LIST_CACHE_KEY));
+
+auth.clearSession();
+check('signing out clears the session', localStorage.getItem('pp_session') === null);
+// This is the one that was missing.
+check('...and the cached clinic snapshot with it',
+  localStorage.getItem(LIST_CACHE_KEY) === null, localStorage.getItem(LIST_CACHE_KEY));
+
+// Must not throw when there is nothing to clear.
+auth.clearSession();
+check('clearing twice is harmless', localStorage.getItem(LIST_CACHE_KEY) === null);
+
 console.log(`\n${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);

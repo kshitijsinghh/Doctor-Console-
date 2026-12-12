@@ -1,9 +1,15 @@
 // Talks to the Google Apps Script Web App (see apps-script/README.md) that
-// reads/writes the clinic's Google Sheet. This is the only source of data —
-// nothing is cached in localStorage.
+// reads/writes the clinic's Google Sheet.
+//
+// The last snapshot IS kept in localStorage, so the console paints instantly
+// on the next visit instead of showing a spinner. It is cleared on sign-out:
+// it holds every patient's name, number and address, and must not be left on
+// a shared reception machine for whoever signs in next.
+
+import { LIST_CACHE_KEY } from './storageKeys';
 
 const BASE_URL = import.meta.env.VITE_SHEETS_API_URL;
-const CACHE_KEY = 'patientpad_list_cache';
+const CACHE_KEY = LIST_CACHE_KEY;
 const AWS_URL = import.meta.env.VITE_AWS_API_URL;
 const CLINIC_ID = import.meta.env.VITE_CLINIC_ID;
 
@@ -17,6 +23,12 @@ export function getCachedList() {
 
 function cacheList(data) {
   try { localStorage.setItem(CACHE_KEY, JSON.stringify(data)); } catch {}
+}
+
+// Exported for callers that need the console to forget the clinic without
+// signing out. Sign-out clears it through clearSession in auth.js.
+export function clearListCache() {
+  try { localStorage.removeItem(CACHE_KEY); } catch { /* storage unavailable */ }
 }
 
 function assertConfigured() {

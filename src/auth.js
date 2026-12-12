@@ -18,6 +18,8 @@
 
 const AWS_URL = import.meta.env.VITE_AWS_API_URL;
 const CLINIC_ID = import.meta.env.VITE_CLINIC_ID || '';
+import { LIST_CACHE_KEY } from './storageKeys';
+
 const SESSION_KEY = 'pp_session';
 
 // Refresh this far before expiry so a request is never issued with a token
@@ -58,6 +60,12 @@ export const SIGNED_OUT_EVENT = 'patientpad:signed-out';
 export function clearSession() {
   try { localStorage.removeItem(SESSION_KEY); } catch { /* ignore */ }
   try { localStorage.removeItem('clinic_auth'); } catch { /* the old forgeable key */ }
+  // The cached clinic snapshot, which outlived the session until now: signing
+  // out and back in replayed the patient list from before, so a patient
+  // deleted from the Sheet kept reappearing. It also holds every patient's
+  // name, number and address, which has no business surviving a sign-out on
+  // a shared reception machine.
+  try { localStorage.removeItem(LIST_CACHE_KEY); } catch { /* ignore */ }
   try { window.dispatchEvent(new Event(SIGNED_OUT_EVENT)); } catch { /* not a browser */ }
 }
 
