@@ -827,7 +827,7 @@ function PrescriptionSheet({ rx, onClose, clinicName, clinicAddress, doctorName,
 }
 
 /* ── Print-ready Receipt sheet ── */
-function ReceiptSheet({ receipt, onClose, clinicName, clinicAddress, doctorName, hasReceiptTemplate, onPaymentSaved }) {
+function ReceiptSheet({ receipt, onClose, clinicName, clinicAddress, doctorName, hasReceiptTemplate, onPaymentSaved, saveWarning }) {
   const isPhone = useIsPhone();
   const waPatient = { patientId: receipt.patientId, name: receipt.name, mobile: receipt.mobile };
   const [docxUrl, setDocxUrl] = useState(null);
@@ -907,6 +907,18 @@ function ReceiptSheet({ receipt, onClose, clinicName, clinicAddress, doctorName,
           </>}
         />
         <SendStrip send={waSend} patient={waPatient} />
+
+        {saveWarning && (
+          <div style={{ margin: '0 16px 12px', padding: '11px 14px', borderRadius: 10, background: '#fdf0ed', border: '1px solid #f0c4bd' }}>
+            <span style={{ display: 'block', fontSize: 13, fontWeight: 700, color: '#9c2314' }}>
+              This visit was not saved
+            </span>
+            <span style={{ display: 'block', fontSize: 12.5, color: '#9c2314', marginTop: 3 }}>
+              The receipt is fine to give the patient, but the payment is not recorded yet.
+              Close this and press Save on the visit. ({saveWarning})
+            </span>
+          </div>
+        )}
 
         {hasReceiptTemplate && (
           <div style={{ minHeight: 400 }}>
@@ -1007,7 +1019,7 @@ export default function Clinical({
   hasPending, noPending, pendingTotalLabel, pendingList,
   hasQr, noQr, qrUrl, qrUploadLabel, onUploadQr,
   showQr, onOpenQr, onCloseQr,
-  savedFlash, onGoBack, onSaveClinical, onSaveAndNext, saving, error,
+  savedFlash, onGoBack, onSaveClinical, onSaveAndNext, saving, error, onSaveVisitQuietly,
   apptCountText, showApptCount,
   db, curPatientId,
   labNames,
@@ -1032,6 +1044,8 @@ export default function Clinical({
   const [rxOpen, setRxOpen] = useState(false);
   const [rcOpen, setRcOpen] = useState(false);
   const [rcError, setRcError] = useState('');
+  // Set when the visit could not be saved as the receipt was generated.
+  const [rcSaveWarning, setRcSaveWarning] = useState('');
   const [viewDoc, setViewDoc] = useState(null);
   const [uploadRowCounter, setUploadRowCounter] = useState(1);
   const uploadRowsRef = useRef([{ rowId: 0, kind: 'X-Ray' }]);
@@ -1267,7 +1281,17 @@ export default function Clinical({
   function removeDoc(i) { onSetField('documents', documents.filter((_, x) => x !== i)); }
 
   /* ── Receipt open ── */
-  function openReceipt() {
+  // The visit is saved here, not only by the Save button.
+  //
+  // A visit raised just to take a payment was lost whenever someone generated
+  // the receipt and moved on: the patient had the receipt on their phone and
+  // the clinic had no record of the money. Once a receipt exists the visit is
+  // real, so this is the moment to store it.
+  //
+  // A failed save does NOT hold the receipt back — the patient is standing at
+  // the desk. The sheet carries a warning instead, so the payment cannot be
+  // quietly lost the way it was before.
+  async function openReceipt() {
     if (num(cform.amountPaid) <= 0) return setRcError('Enter an amount paid before generating a receipt.');
     if (splitBlocked) {
       const d = splitDiff;
@@ -1277,6 +1301,11 @@ export default function Clinical({
     }
     if (!linesFor(cform)) return setRcError("Select a treatment / treatment group in the Doctor's form, or add a payment split below.");
     setRcError('');
+    setRcSaveWarning('');
+    if (onSaveVisitQuietly) {
+      const failed = await onSaveVisitQuietly();
+      if (failed) setRcSaveWarning(failed);
+    }
     setRcOpen(true);
   }
 
@@ -1944,7 +1973,7 @@ export default function Clinical({
 
       {/* ── Modals ── */}
       {rxOpen && <PrescriptionSheet rx={buildRx(cform, meta)} onClose={() => setRxOpen(false)} clinicName={clinicName || ''} clinicAddress={clinicAddress || ''} doctorName={doctorName} doctorQualification={doctorQualification} rxTemplateUrl={rxTemplateUrl} hasDocxTemplate={hasDocxTemplate} />}
-      {rcOpen && <ReceiptSheet receipt={buildReceipt(cform, meta, computedBalance)} onClose={() => setRcOpen(false)} clinicName={clinicName || ''} clinicAddress={clinicAddress || ''} doctorName={doctorName} hasReceiptTemplate={hasReceiptTemplate} onPaymentSaved={onPaymentSaved} />}
+      {rcOpen && <ReceiptSheet receipt={buildReceipt(cform, meta, computedBalance)} saveWarning={rcSaveWarning} onClose={() => setRcOpen(false)} clinicName={clinicName || ''} clinicAddress={clinicAddress || ''} doctorName={doctorName} hasReceiptTemplate={hasReceiptTemplate} onPaymentSaved={onPaymentSaved} />}
       {viewDoc && viewDoc.kind === 'rx' && <PrescriptionSheet rx={viewDoc.data} onClose={() => setViewDoc(null)} clinicName={clinicName || ''} clinicAddress={clinicAddress || ''} doctorName={doctorName} doctorQualification={doctorQualification} rxTemplateUrl={rxTemplateUrl} hasDocxTemplate={hasDocxTemplate} />}
       {viewDoc && viewDoc.kind === 'receipt' && <ReceiptSheet receipt={viewDoc.data} onClose={() => setViewDoc(null)} clinicName={clinicName || ''} clinicAddress={clinicAddress || ''} doctorName={doctorName} hasReceiptTemplate={hasReceiptTemplate} />}
 

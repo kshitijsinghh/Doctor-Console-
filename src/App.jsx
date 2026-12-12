@@ -601,6 +601,38 @@ export default function App({ user, onLogout }) {
     }
   }
 
+  // Persist the visit without the flash or the jump to the dashboard.
+  //
+  // Called when a receipt is generated. A visit raised only to take a payment
+  // was never saved unless someone remembered to press Save — but the patient
+  // already had the receipt on their phone, so the money was recorded
+  // nowhere. Returns '' when it saved, or the error to show.
+  async function saveVisitQuietly() {
+    setSavingClinical(true);
+    setClinicalError('');
+    try {
+      const saveForm = { ...cform };
+      if (!saveForm.labToothNumber && saveForm.toothNumber && (saveForm.labName || saveForm.labDescription)) {
+        saveForm.labToothNumber = Array.isArray(saveForm.toothNumber) ? saveForm.toothNumber.join(', ') : saveForm.toothNumber;
+      }
+      const remaining = num(saveForm.treatmentCost) + prevPending - num(saveForm.amountPaid);
+      saveForm.paymentStatus = remaining <= 0 ? 'Fully Paid' : (num(saveForm.amountPaid) > 0 ? 'Partially paid' : 'Not paid');
+      saveForm.balanceDue = String(Math.max(0, remaining));
+      saveForm.documents = (saveForm.documents || []).map(({ dataUrl, ...rest }) => rest);
+      const res = await saveClinical({ patientId: curPatientId, visitId: curVisitId, cform: saveForm });
+      if (res.patients) applySnapshot(res);
+      else applyClinicalLocally(curPatientId, curVisitId, saveForm, res);
+      syncAppointment(saveForm);
+      return '';
+    } catch (err) {
+      const msg = errText(err, 'Something went wrong, please try again');
+      setClinicalError(msg);
+      return msg;
+    } finally {
+      setSavingClinical(false);
+    }
+  }
+
   async function onSaveClinical() {
     setSavingClinical(true);
     setClinicalError('');
@@ -982,6 +1014,7 @@ export default function App({ user, onLogout }) {
             qrUploadLabel={db.upiQr ? 'Replace scanner' : 'Upload scanner'} onUploadQr={onUploadQr}
             showQr={showQr} onOpenQr={() => setShowQr(true)} onCloseQr={() => setShowQr(false)}
             savedFlash={savedFlash} onGoBack={goBack} onSaveClinical={onSaveClinical} onSaveAndNext={onSaveAndNext} saving={savingClinical}
+            onSaveVisitQuietly={saveVisitQuietly}
             error={clinicalError}
             apptCountText={apptCountText} showApptCount={!!cform.nextAppointment}
             db={db} curPatientId={curPatientId}
