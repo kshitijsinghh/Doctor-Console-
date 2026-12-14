@@ -1152,9 +1152,16 @@ export default function Clinical({
         // The clinic's own dropdown values, so the service matches against what
         // this clinic actually offers rather than a hard-coded list.
         context: dictContextFor(fieldKey, formCfg),
+        // Which visit this belongs to, so a quality complaint can be traced
+        // back from the record the doctor is looking at.
+        visitId: cur && cur.visitId,
+        patientId: curPatientId,
+        // Only the treatments already ticked here, so "RCT on three six" can
+        // be tied to one of them rather than tagging every treatment.
+        treatments: listField ? asList(cform[listField]) : undefined,
       });
     },
-  }), [rawDict, cform, formCfg]);
+  }), [rawDict, cform, formCfg, cur, curPatientId]);
 
   // A native <select> has no such fallback: a value that matches no option
   // renders blank, and saving then writes the blank back. These do need the

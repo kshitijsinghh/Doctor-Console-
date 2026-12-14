@@ -118,6 +118,9 @@ export default function useDictation({ enabled, apply, snapshot, restore, onPutI
         fieldKey,
         language: opts.language || 'auto',
         context: opts.context,
+        visitId: opts.visitId,
+        patientId: opts.patientId,
+        treatments: opts.treatments,
         onLevel: (v) => { if (alive.current) setLevel(v); },
         // Silence and the 28s cap both end the clip the same way the Stop
         // button does, so the doctor is never left recording into nothing.

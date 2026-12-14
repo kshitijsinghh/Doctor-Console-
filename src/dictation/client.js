@@ -10,6 +10,8 @@
  * spinner on stop, which spec §4 allows for a batch provider.
  */
 
+import { getAccessToken } from '../auth';
+
 const AWS_URL = import.meta.env.VITE_AWS_API_URL;
 const CLINIC_ID = import.meta.env.VITE_CLINIC_ID;
 
@@ -48,19 +50,34 @@ function blobToBase64(blob) {
   });
 }
 
-async function postClip({ fieldKey, audioBase64, mimeType, language, context }) {
+async function postClip({ fieldKey, audioBase64, mimeType, language, context, visitId, patientId, treatments }) {
   if (!AWS_URL || !CLINIC_ID) throw new DictationError('unreachable', 'Dictation is not configured.', { retryable: false });
+
+  // The endpoint sits behind the same authorizer as every other staff call.
+  // Without this header the gateway answers a bare 403, which reads as
+  // "dictation is broken" when the real problem is the session.
+  const token = await getAccessToken();
+  if (!token) throw new DictationError('signed-out', 'Your session has expired — sign in again.');
+
   let res;
   try {
     res = await fetch(`${AWS_URL}/dictate`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ clinicId: CLINIC_ID, fieldKey, audioBase64, mimeType, language, context }),
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+      body: JSON.stringify({
+        clinicId: CLINIC_ID, fieldKey, audioBase64, mimeType, language, context,
+        // Lets the record be found later from the visit it belongs to, and
+        // lets a tooth number be tied to the treatment that was named.
+        visitId, patientId, treatments,
+      }),
     });
   } catch {
     // The blob is still in memory, so Retry re-sends it rather than asking the
     // doctor to say it again (spec §7).
     throw new DictationError('unreachable', 'Could not reach the dictation service.', { retryable: true });
+  }
+  if (res.status === 401 || res.status === 403) {
+    throw new DictationError('signed-out', 'Your session has expired — sign in again.');
   }
   if (res.status === 413) throw new DictationError('too-long', 'That was too long — try a shorter burst.');
   if (!res.ok) {
@@ -72,7 +89,7 @@ async function postClip({ fieldKey, audioBase64, mimeType, language, context }) 
 }
 
 /* One recording. Resolves with the backend's structured result for this field. */
-export async function startDictation({ fieldKey, language = 'auto', context, onLevel, onAutoStop }) {
+export async function startDictation({ fieldKey, language = 'auto', context, visitId, patientId, treatments, onLevel, onAutoStop }) {
   if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
     throw new DictationError('no-mic', 'This browser cannot record audio.');
   }
@@ -149,7 +166,10 @@ export async function startDictation({ fieldKey, language = 'auto', context, onL
     lastBlob = blob;
     if (!blob.size) throw new DictationError('no-speech', 'Nothing was heard.');
     const audioBase64 = await blobToBase64(blob);
-    return postClip({ fieldKey, audioBase64, mimeType: blob.type || mimeType, language, context });
+    return postClip({
+      fieldKey, audioBase64, mimeType: blob.type || mimeType, language, context,
+      visitId, patientId, treatments,
+    });
   }
 
   return {
