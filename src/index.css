@@ -98,3 +98,17 @@ input[type=number] {
      the prescription itself. */
   .wa-noprint { display: none !important; }
 }
+
+/* Dictation: the recording mic's pulsing ring. Keyframes cannot be expressed
+   as an inline style object, so they live here beside `spin`, which the
+   dictation spinner also uses. */
+@keyframes pp-pulsering {
+  0%   { box-shadow: 0 0 0 0 rgba(239, 90, 60, .5); }
+  70%  { box-shadow: 0 0 0 8px rgba(239, 90, 60, 0); }
+  100% { box-shadow: 0 0 0 0 rgba(239, 90, 60, 0); }
+}
+.pp-mic-rec { animation: pp-pulsering 1.5s infinite; }
+
+@media (prefers-reduced-motion: reduce) {
+  .pp-mic-rec { animation: none; }
+}

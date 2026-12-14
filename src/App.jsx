@@ -1002,6 +1002,7 @@ export default function App({ user, onLogout }) {
           <Clinical
             cur={cur} hasHistory={history.length > 0}
             cform={cform} onSetField={(k, v) => setCform((f) => ({ ...f, [k]: v }))}
+            dictationEnabled={org?.dictationEnabled === true}
             prevPending={prevPending} prevPendingLabel={inr(prevPending)}
             amountToCollect={num(cform.treatmentCost) + prevPending}
             amountToCollectLabel={inr(num(cform.treatmentCost) + prevPending)}

@@ -1,4 +1,4 @@
-import { useState, useRef, useEffect } from 'react';
+import { useState, useRef, useEffect, useCallback, useMemo } from 'react';
 import {
   CHIEF_COMPLAINTS, TREATMENT_GROUPS, TREATMENTS, TOOTH_NUMBERS, TOOTH_NUMBERS_KID, PAYMENT_MODES, YES_NO, TREATMENT_STAGES,
   MEDICINE_FORMS, FOOD_OPTIONS, DOC_KINDS, SPLIT_CATEGORIES, FDI_QUADRANTS, FDI_PRIMARY_QUADRANTS,
@@ -13,6 +13,9 @@ import { anyHealthDetails, hasRealAllergy, healthRows } from '../health';
 import { useFormConfig } from '../settings/FormConfigContext';
 import { fieldVisible, enabledValues, valuesForVisit, medToRow, newMedicinesFrom, hasClinicalContent, formFingerprint } from '../settings/formConfig';
 import MedicinePicker from '../settings/MedicinePicker';
+import useDictation from '../dictation/useDictation';
+import { DictLabel, DictNotice, MicButton } from '../dictation/DictationUI';
+import { appendText, mergeList, applyTeeth, medicineRow, applyDirections, DICT_FIELD_LIST } from '../dictation/applyResult';
 import { downloadAsPdf, printAsPdf, downloadElementAsPdf, previewSrc } from '../docDownload';
 
 // Capitalise the first letter of each word, leaving the rest of the word as typed
@@ -30,6 +33,13 @@ const h3Style = { fontFamily: "'Bricolage Grotesque'", fontWeight: 700, fontSize
 const roStyle = { opacity: 0.7, background: '#f0f4f3', cursor: 'default' };
 
 function num(x) { const n = parseFloat(x); return isNaN(n) ? 0 : n; }
+
+/* The options this field can resolve to, for the dictation service's prompt. */
+function dictContextFor(fieldKey, formCfg) {
+  const key = DICT_FIELD_LIST[fieldKey];
+  if (!key) return undefined;
+  return { options: enabledValues(formCfg, key) };
+}
 
 /* ── MultiSelect ── */
 // Switching between the Clinical and Billing steps swaps the page content but
@@ -1027,6 +1037,7 @@ export default function Clinical({
   clinicName, clinicAddress, doctorName, doctorQualification,
   rxTemplateUrl, hasDocxTemplate, hasReceiptTemplate,
   onPaymentSaved,
+  dictationEnabled,
 }) {
   const [step, setStep] = useState(1);
   const [detailVisit, setDetailVisit] = useState(null);
@@ -1077,6 +1088,73 @@ export default function Clinical({
   // promotes it from a draft into a standard selected option, which the next
   // keystroke can no longer replace. Typing "New" left behind N, Ne and New.
   const pickOpts = (key) => enabledValues(formCfg, key);
+
+  /* ── Dictation ──────────────────────────────────────────────────────────
+     Off unless the clinic record says otherwise, and when off nothing below
+     renders and no microphone code ever runs. */
+  const dictApply = useCallback((fieldKey, res) => {
+    if (!res) return;
+    if (res.kind === 'text') {
+      // Append, never replace: a half-typed line plus a dictated one must keep both.
+      onSetField(fieldKey, appendText(cform[fieldKey], res.text));
+      return;
+    }
+    if (res.kind === 'list') {
+      onSetField(fieldKey, mergeList(cform[fieldKey], res.matched));
+      // Current treatment drives the derived tooth-number string.
+      if (fieldKey === 'treatment') {
+        onSetField('toothNumber', deriveToothNumber(mergeList(cform.treatment, res.matched), cform.treatmentTeeth));
+      }
+      return;
+    }
+    if (res.kind === 'teeth') {
+      const listField = fieldKey === 'advisedTeeth' ? 'advisedTreatment' : 'treatment';
+      const out = applyTeeth(cform[fieldKey], cform[listField], res.teeth, res.forTreatment);
+      onSetField(fieldKey, out.map);
+      if (fieldKey === 'treatmentTeeth') onSetField('toothNumber', deriveToothNumber(cform.treatment, out.map));
+      return;
+    }
+    if (res.kind === 'medicines') {
+      onSetField('medicines', (Array.isArray(cform.medicines) ? cform.medicines : []).concat(res.medicines.map(medicineRow)));
+      return;
+    }
+    if (res.kind === 'directions') {
+      const i = Number(String(fieldKey).slice(4));
+      const rows = Array.isArray(cform.medicines) ? cform.medicines : [];
+      if (!rows[i]) return;
+      // The name is never touched — the doctor typed it or picked it from the library.
+      onSetField('medicines', rows.map((m, x) => (x === i ? applyDirections(m, res) : m)));
+    }
+  }, [cform, onSetField]);
+
+  const rawDict = useDictation({
+    enabled: !!dictationEnabled && !readOnly,
+    apply: dictApply,
+    // Undo restores the whole visit as it was immediately before the insert.
+    snapshot: useCallback(() => JSON.parse(JSON.stringify(cform || {})), [cform]),
+    restore: useCallback((snap) => { Object.keys(snap).forEach((k) => onSetField(k, snap[k])); }, [onSetField]),
+    onPutInDescription: useCallback((words) => {
+      onSetField('chiefDescription', appendText(cform.chiefDescription, words.join(', ')));
+    }, [cform, onSetField]),
+  });
+
+  /* Dictating teeth before a treatment is chosen has nothing to tag, so the
+     mic says so instead of recording a clip that could only be discarded. */
+  const dict = useMemo(() => ({
+    ...rawDict,
+    start: (fieldKey) => {
+      const listField = fieldKey === 'advisedTeeth' ? 'advisedTreatment'
+        : fieldKey === 'treatmentTeeth' ? 'treatment' : null;
+      const blockedReason = listField && !asList(cform[listField]).length
+        ? 'Select a treatment first, then dictate the teeth.' : null;
+      return rawDict.start(fieldKey, {
+        blockedReason,
+        // The clinic's own dropdown values, so the service matches against what
+        // this clinic actually offers rather than a hard-coded list.
+        context: dictContextFor(fieldKey, formCfg),
+      });
+    },
+  }), [rawDict, cform, formCfg]);
 
   // A native <select> has no such fallback: a value that matches no option
   // renders blank, and saving then writes the blank back. These do need the
@@ -1468,27 +1546,32 @@ export default function Clinical({
 
           <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, minmax(0, 1fr))', gap: 16 }}>
             {showField('medicalHistory') && <div style={{ gridColumn: '1 / -1' }}>
-              <label style={labelStyle}>Medical history</label>
+              <DictLabel fieldKey="medicalHistory" dict={dict} disabled={readOnly}>Medical history</DictLabel>
               <textarea value={cform.medicalHistory || ''} onChange={(e) => onSetField('medicalHistory', e.target.value)} placeholder="Diabetes, hypertension, allergies, medication…" style={{ ...fieldStyle, minHeight: 68, resize: 'vertical', ...(readOnly ? roStyle : {}) }} disabled={readOnly} />
+              <DictNotice fieldKey="medicalHistory" dict={dict} />
             </div>}
             <div>
-              <label style={labelStyle}>Chief complaint</label>
+              <DictLabel fieldKey="chiefComplaint" dict={dict} disabled={readOnly}>Chief complaint</DictLabel>
               <MultiSelect value={cform.chiefComplaint} options={pickOpts('chiefComplaint')} onChange={(v) => onSetField('chiefComplaint', v)} placeholder="Select…" disabled={readOnly} allowOther searchable />
+              <DictNotice fieldKey="chiefComplaint" dict={dict} />
             </div>
             {showField('description') && <div>
-              <label style={labelStyle}>Description</label>
+              <DictLabel fieldKey="chiefDescription" dict={dict} disabled={readOnly}>Description</DictLabel>
               <input className="fld" value={cform.chiefDescription || ''} onChange={(e) => onSetField('chiefDescription', e.target.value)} placeholder="Notes on the chief complaint" style={{ ...fieldStyle, ...(readOnly ? roStyle : {}) }} disabled={readOnly} />
+              <DictNotice fieldKey="chiefDescription" dict={dict} />
             </div>}
             {showField('diagnosis') && <div style={{ gridColumn: '1 / -1' }}>
-              <label style={labelStyle}>Diagnosis</label>
+              <DictLabel fieldKey="diagnosis" dict={dict} disabled={readOnly}>Diagnosis</DictLabel>
               <input className="fld" value={cform.diagnosis || ''} onChange={(e) => onSetField('diagnosis', e.target.value)} placeholder="Clinical diagnosis" style={{ ...fieldStyle, ...(readOnly ? roStyle : {}) }} disabled={readOnly} />
+              <DictNotice fieldKey="diagnosis" dict={dict} />
             </div>}
             {showField('advised') && <div>
-              <label style={labelStyle}>Advised treatment</label>
+              <DictLabel fieldKey="advisedTreatment" dict={dict} disabled={readOnly}>Advised treatment</DictLabel>
               <MultiSelect value={cform.advisedTreatment} options={pickOpts('advised')} onChange={(v) => onSetField('advisedTreatment', v)} placeholder="Select…" disabled={readOnly} allowOther searchable />
+              <DictNotice fieldKey="advisedTreatment" dict={dict} />
             </div>}
             {showField('advised') && <div style={{ gridColumn: '1 / -1' }}>
-              <label style={{ ...labelStyle, marginBottom: 4 }}>Tooth number <span style={{ color: '#98b0ab', fontWeight: 400 }}>— per advised treatment</span></label>
+              <DictLabel fieldKey="advisedTeeth" dict={dict} disabled={readOnly} label="tooth numbers" sub={<span style={{ color: '#98b0ab', fontWeight: 400, fontSize: 13.5 }}>— per advised treatment</span>}>Tooth number</DictLabel>
               <ToothTagBlock
                 cform={cform}
                 listField="advisedTreatment"
@@ -1497,21 +1580,25 @@ export default function Clinical({
                 onChange={(next) => onSetField('advisedTeeth', next)}
                 readOnly={readOnly}
               />
+              <DictNotice fieldKey="advisedTeeth" dict={dict} />
             </div>}
             {showField('investigation') && <div style={{ gridColumn: '1 / -1' }}>
-              <label style={labelStyle}>Investigation</label>
+              <DictLabel fieldKey="investigation" dict={dict} disabled={readOnly}>Investigation</DictLabel>
               <input className="fld" value={cform.investigation || ''} onChange={(e) => onSetField('investigation', e.target.value)} placeholder="X-ray, IOPA, OPG, pulp test…" style={{ ...fieldStyle, ...(readOnly ? roStyle : {}) }} disabled={readOnly} />
+              <DictNotice fieldKey="investigation" dict={dict} />
             </div>}
             {showField('treatmentGroup') && <div>
-              <label style={labelStyle}>Treatment group</label>
+              <DictLabel fieldKey="treatmentGroup" dict={dict} disabled={readOnly}>Treatment group</DictLabel>
               <MultiSelect value={cform.treatmentGroup} options={pickOpts('treatmentGroup')} onChange={(v) => onSetField('treatmentGroup', v)} placeholder="Select…" disabled={readOnly} allowOther searchable />
+              <DictNotice fieldKey="treatmentGroup" dict={dict} />
             </div>}
             {showField('treatment') && <div>
-              <label style={labelStyle}>Current treatment</label>
+              <DictLabel fieldKey="treatment" dict={dict} disabled={readOnly}>Current treatment</DictLabel>
               {/* toothNumber is derived from the selected treatments, so it must be
                   recomputed when a treatment is added or removed, not only when a
                   tooth is tagged. */}
               <MultiSelect value={cform.treatment} options={pickOpts('treatment')} onChange={(v) => { onSetField('treatment', v); onSetField('toothNumber', deriveToothNumber(v, cform.treatmentTeeth)); }} placeholder="Select…" disabled={readOnly} allowOther searchable />
+              <DictNotice fieldKey="treatment" dict={dict} />
             </div>}
             {showField('treatment') && (Array.isArray(cform.treatment) ? cform.treatment : []).some(t => /Other/.test(t)) && (
               <div style={{ gridColumn: '1 / -1' }}>
@@ -1520,7 +1607,7 @@ export default function Clinical({
               </div>
             )}
             {showField('treatment') && <div style={{ gridColumn: '1 / -1' }}>
-              <label style={{ ...labelStyle, marginBottom: 4 }}>Tooth number <span style={{ color: '#98b0ab', fontWeight: 400 }}>— per treatment</span></label>
+              <DictLabel fieldKey="treatmentTeeth" dict={dict} disabled={readOnly} label="tooth numbers" sub={<span style={{ color: '#98b0ab', fontWeight: 400, fontSize: 13.5 }}>— per treatment</span>}>Tooth number</DictLabel>
               <ToothTagBlock
                 cform={cform}
                 listField="treatment"
@@ -1532,6 +1619,7 @@ export default function Clinical({
                 }}
                 readOnly={readOnly}
               />
+              <DictNotice fieldKey="treatmentTeeth" dict={dict} />
             </div>}
           </div>
 
@@ -1546,7 +1634,15 @@ export default function Clinical({
               <>
               <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12, margin: '24px 0 12px' }}>
                 <h3 style={h3Style}>Prescribed medicine</h3>
+                {dict.enabled && (
+                  <MicButton
+                    label="the whole prescription line"
+                    phase={dict.phaseFor('medicines')}
+                    onClick={() => dict.start('medicines')}
+                  />
+                )}
               </div>
+              <DictNotice fieldKey="medicines" dict={dict} />
               {medicines.length === 0 && (
                 <p style={{ fontSize: 13.5, color: '#98b0ab', background: '#f7fbfa', border: '1px dashed #d6e7e3', borderRadius: 12, padding: '14px 16px' }}>No medicine added. Tap "Add medicine" if a prescription is needed.</p>
               )}
@@ -1556,8 +1652,19 @@ export default function Clinical({
                     <div key={i} style={{ border: '1px solid #e2efec', borderRadius: 14, padding: 14, background: '#fbfdfd' }}>
                       <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10, marginBottom: 10 }}>
                         <span style={{ fontSize: 11.5, fontWeight: 700, letterSpacing: '.05em', textTransform: 'uppercase', color: '#8aa8a3' }}>Medicine {i + 1}</span>
-                        <button onClick={() => removeMedicine(i)} title="Remove" style={{ width: 28, height: 28, borderRadius: 8, border: '1px solid #f0d9d3', background: '#fdf0ec', color: '#c0392b', cursor: 'pointer', fontSize: 14 }}>✕</button>
+                        <span style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                          {dict.enabled && (
+                            <MicButton
+                              label={`directions for medicine ${i + 1}`}
+                              phase={dict.phaseFor(`med:${i}`)}
+                              size={32}
+                              onClick={() => dict.start(`med:${i}`)}
+                            />
+                          )}
+                          <button onClick={() => removeMedicine(i)} title="Remove" style={{ width: 28, height: 28, borderRadius: 8, border: '1px solid #f0d9d3', background: '#fdf0ec', color: '#c0392b', cursor: 'pointer', fontSize: 14 }}>✕</button>
+                        </span>
                       </div>
+                      <DictNotice fieldKey={`med:${i}`} dict={dict} />
                       <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit,minmax(150px,1fr))', gap: 12 }}>
                         <div style={{ gridColumn: '1 / -1' }}>
                           <label style={{ display: 'block', fontWeight: 700, fontSize: 12.5, marginBottom: 6 }}>Medicine name</label>
@@ -1821,8 +1928,9 @@ export default function Clinical({
             )}
             </>}
             {showField('comments') && <div style={{ gridColumn: '1 / -1' }}>
-              <label style={labelStyle}>Comments</label>
+              <DictLabel fieldKey="comments" dict={dict} disabled={readOnly}>Comments</DictLabel>
               <textarea value={cform.comments || ''} onChange={(e) => onSetField('comments', e.target.value)} placeholder="Any notes for this visit…" style={{ ...fieldStyle, minHeight: 84, resize: 'vertical' }} />
+              <DictNotice fieldKey="comments" dict={dict} />
             </div>}
           </div>
 
@@ -1857,8 +1965,9 @@ export default function Clinical({
                   <MultiSelect value={cform.labToothNumber || cform.toothNumber || []} options={labToothOptions} onChange={(v) => onSetField('labToothNumber', v)} placeholder="Select…" searchable />
                 </div>
                 <div style={{ gridColumn: '1 / -1' }}>
-                  <label style={labelStyle}>Description</label>
+                  <DictLabel fieldKey="labDescription" dict={dict} disabled={readOnly}>Description</DictLabel>
                   <input value={cform.labDescription || ''} onChange={(e) => onSetField('labDescription', e.target.value)} placeholder="Shade, material, due date…" style={fieldStyle} />
+                  <DictNotice fieldKey="labDescription" dict={dict} />
                 </div>
               </div>
             )}
